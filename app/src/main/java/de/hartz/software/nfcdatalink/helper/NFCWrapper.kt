@@ -5,6 +5,7 @@ import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
 import android.nfc.Tag
+import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
 import android.nfc.tech.NfcA
 import android.os.Bundle
@@ -51,7 +52,19 @@ class NFCWrapper(private val activity: ComponentActivity) {
         fun handleIntent(intent: Intent) {
             if (NfcAdapter.ACTION_TECH_DISCOVERED == intent.action) {
                 val tag = intent.getParcelableExtra<Tag>(NfcAdapter.EXTRA_TAG)
-                tag?.let { handleTag(it) }
+                tag?.let {
+                    val isoDep = IsoDep.get(tag)
+                    isoDep?.let {
+                        it.connect()
+                        val command ="9000".toByteArray()
+                        val response = it.transceive(command)
+                        Log.e(javaClass.simpleName, "ISO Response: " + response)
+                        // Handle the response from the tag
+                        isoDep.close()
+                    }
+
+                    handleTag(it)
+                }
             }
         }
 
@@ -75,12 +88,14 @@ class NFCWrapper(private val activity: ComponentActivity) {
 
         private fun processMessages(nfcA: NfcA) {
             while (messageList.isNotEmpty()) {
-                val message = messageList.removeAt(0)
+                val message = messageList.get(0)
                 val chunks = chunkMessage(message.text)
                 for (chunk in chunks) {
                     val response = nfcA.transceive(chunk)
                     // Process response if needed
+                    Log.e(javaClass.simpleName, "Response: " + response)
                 }
+                messageList.remove(message)
             }
         }
 
