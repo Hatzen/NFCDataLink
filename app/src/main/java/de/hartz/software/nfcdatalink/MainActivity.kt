@@ -1,6 +1,6 @@
 package de.hartz.software.nfcdatalink
 
-import NFCChatWrapper
+import NFCWrapper
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.IntentFilter
@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key.Companion.I
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.tooling.preview.Preview
@@ -30,12 +31,12 @@ import de.hartz.software.nfcdatalink.ui.theme.NFCDataLinkTheme
 
 class MainActivity : ComponentActivity() {
 
-    private lateinit var nfcChatWrapper: NFCChatWrapper
+    private lateinit var nfcChatWrapper: NFCWrapper
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        nfcChatWrapper = NFCChatWrapper(this)
+        nfcChatWrapper = NFCWrapper(this)
 
         setContent {
             NFCDataLinkTheme {
@@ -48,29 +49,23 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         Log.e(javaClass.simpleName, "new intent found")
 
-        nfcChatWrapper.handleNfcIntent(intent)
+        nfcChatWrapper.handleIntent(intent)
+        // nfcChatWrapper.handleNfcIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
-        val intent = Intent(this, javaClass).apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
-        val pendingIntent = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-        val filters = arrayOf(IntentFilter(NfcAdapter.ACTION_NDEF_DISCOVERED).apply {
-            addDataType(nfcChatWrapper.mimeType)
-        })
-        NfcAdapter.getDefaultAdapter(this)?.enableForegroundDispatch(this, pendingIntent, filters, null)
+        nfcChatWrapper.enableForegroundDispatch()
     }
 
     override fun onPause() {
         super.onPause()
-        NfcAdapter.getDefaultAdapter(this)?.disableForegroundDispatch(this)
+        nfcChatWrapper.disableForegroundDispatch()
     }
 }
 
 @Composable
-fun ChatApp(nfcChatWrapper: NFCChatWrapper) {
+fun ChatApp(nfcChatWrapper: NFCWrapper) {
     var messageInput by remember { mutableStateOf(TextFieldValue("")) }
     val messageQueue = nfcChatWrapper.getMessageQueue()
 
@@ -150,5 +145,5 @@ fun ChatBubble(text: String, isSent: Boolean) {
 @Preview(showBackground = true)
 @Composable
 fun ChatAppPreview() {
-    ChatApp(nfcChatWrapper = NFCChatWrapper(context = LocalContext.current))
+    // ChatApp(nfcChatWrapper = NFCWrapper(activity = LocalContext.))
 }

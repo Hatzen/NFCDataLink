@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">NFCDataLink</string>
+    <string name="aid_description">My NFC Service AID</string>
 </resources>
