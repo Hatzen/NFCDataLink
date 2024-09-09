@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "de.hartz.software.nfcdatalink"
-        minSdk = 24
+        minSdk = 23
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
