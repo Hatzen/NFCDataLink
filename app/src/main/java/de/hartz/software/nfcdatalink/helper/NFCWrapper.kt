@@ -1,128 +1,176 @@
-import android.app.PendingIntent
+package de.hartz.software.nfcdatalink.helper
+
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.nfc.NdefMessage
-import android.nfc.NdefRecord
-import android.nfc.NfcAdapter
-import android.nfc.Tag
-import android.nfc.tech.IsoDep
-import android.nfc.tech.Ndef
-import android.nfc.tech.NfcA
-import android.os.Bundle
-import android.util.Log
-import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.snapshots.SnapshotStateList
-import java.util.LinkedList
-import java.util.Queue
+import android.net.Uri
+import android.provider.OpenableColumns
+import de.hartz.software.nfcdatalink.core.NfcDataLink
+import de.hartz.software.nfcdatalink.core.SimulationReport
+import de.hartz.software.nfcdatalink.core.model.CompressionMode
+import de.hartz.software.nfcdatalink.core.model.DataFormat
+import de.hartz.software.nfcdatalink.core.model.FecLevel
+import de.hartz.software.nfcdatalink.core.model.ReceiveExpectation
+import de.hartz.software.nfcdatalink.core.model.SecurityConfig
+import de.hartz.software.nfcdatalink.core.model.TransferConfig
+import de.hartz.software.nfcdatalink.core.model.TransferState
+import de.hartz.software.nfcdatalink.core.storage.TransferPayload
+import de.hartz.software.nfcdatalink.core.transport.LinkFaultConfig
+import kotlinx.coroutines.flow.StateFlow
+import java.io.File
 
-class NFCWrapper(private val activity: ComponentActivity) {
+/**
+ * Application-level coordinator bridging the UI in `:app` with the reusable `:nfc-datalink` library module.
+ */
+class NFCWrapper(
+    private val context: Context
+) {
+    private val storageDir = File(context.filesDir, "nfc_datalink_store").apply { mkdirs() }
+
+    val dataLink: NfcDataLink = NfcDataLink(
+        storageDirectory = storageDir,
+        config = TransferConfig(applicationId = context.packageName)
+    )
+
+    val state: StateFlow<TransferState>
+        get() = dataLink.state
+
+    fun isNfcSupported(): Boolean = NfcDataLink.isNfcSupported(context)
+
+    fun isNfcEnabled(): Boolean = NfcDataLink.isNfcEnabled(context)
 
     fun openNfcSettings() {
-        activity.startActivity(Intent(android.provider.Settings.ACTION_NFC_SETTINGS))
+        NfcDataLink.openNfcSettings(context)
     }
 
-    fun addMessageToQueue(message: String, isSent: Boolean) {
-        messageList.add(Message(message, isSent))
+    fun updateSettings(
+        compressionMode: CompressionMode,
+        fecLevel: FecLevel,
+        encryptionEnabled: Boolean,
+        sharedPassphrase: String?,
+        preferredChunkBytes: Int
+    ) {
+        dataLink.updateConfig(
+            TransferConfig(
+                applicationId = context.packageName,
+                compressionMode = compressionMode,
+                fecLevel = fecLevel,
+                securityConfig = SecurityConfig(
+                    encryptionEnabled = encryptionEnabled,
+                    sharedPassphrase = sharedPassphrase?.takeIf { it.isNotBlank() }
+                ),
+                preferredExtendedChunkBytes = preferredChunkBytes
+            )
+        )
     }
 
-    fun getMessageQueue(): SnapshotStateList<Message> {
-        return messageList
-    }
-
-
-        private val nfcAdapter: NfcAdapter? = NfcAdapter.getDefaultAdapter(activity)
-        private val messageList = mutableStateListOf<Message>()
-        private var currentTag: Tag? = null
-
-        fun enableForegroundDispatch() {
-            val intent = Intent(activity, activity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            val pendingIntent = PendingIntent.getActivity(activity, 0, intent, PendingIntent.FLAG_MUTABLE) // FLAG_UPDATE_CURRENT
-            val techList = arrayOf(arrayOf(NfcA::class.java.name))
-            nfcAdapter?.enableForegroundDispatch(activity, pendingIntent, null, techList)
+    fun armSendText(
+        text: String,
+        format: DataFormat = DataFormat.PLAIN_TEXT,
+        intentAction: String? = null
+    ): TransferPayload {
+        return if (format == DataFormat.UTF8_JSON) {
+            dataLink.prepareSendJson(text, intentAction = intentAction?.takeIf { it.isNotBlank() })
+        } else {
+            dataLink.prepareSendText(text, intentAction = intentAction?.takeIf { it.isNotBlank() })
         }
+    }
 
-        fun disableForegroundDispatch() {
-            nfcAdapter?.disableForegroundDispatch(activity)
+    fun armSendBytes(
+        bytes: ByteArray,
+        fileName: String? = null,
+        intentAction: String? = null
+    ): TransferPayload {
+        return dataLink.prepareSendBytes(
+            bytes = bytes,
+            format = DataFormat.BINARY,
+            fileName = fileName,
+            intentAction = intentAction?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun armSendUri(
+        uri: Uri,
+        intentAction: String? = null
+    ): TransferPayload? {
+        val resolver = context.contentResolver
+        val mimeType = resolver.getType(uri) ?: DataFormat.FILE.defaultMimeType
+        val displayName = queryDisplayName(uri) ?: "shared_file.bin"
+        val inputStream = resolver.openInputStream(uri) ?: return null
+        inputStream.use { stream ->
+            return dataLink.prepareSendStream(
+                inputStream = stream,
+                fileName = displayName,
+                mimeType = mimeType,
+                intentAction = intentAction?.takeIf { it.isNotBlank() }
+            )
         }
+    }
 
-        fun handleIntent(intent: Intent) {
-            if (NfcAdapter.ACTION_TECH_DISCOVERED == intent.action) {
-                val tag = intent.getParcelableExtra<Tag>(NfcAdapter.EXTRA_TAG)
-                tag?.let {
-                    val isoDep = IsoDep.get(tag)
-                    isoDep?.let {
-                        it.connect()
-                        val command ="9000".toByteArray()
-                        val response = it.transceive(command)
-                        Log.e(javaClass.simpleName, "ISO Response: " + response)
-                        // Handle the response from the tag
-                        isoDep.close()
+    fun armReceive(expectation: ReceiveExpectation) {
+        dataLink.prepareReceive(expectation)
+    }
+
+    fun cancelTransfer() {
+        dataLink.cancelAndReset()
+    }
+
+    fun runDiagnosticsSimulation(
+        payloadSizeBytes: Int,
+        corruptBytesPerFrame: Int,
+        burstEveryNthFrame: Int,
+        simulateDisconnects: Boolean,
+        shortApduOnly: Boolean
+    ): SimulationReport {
+        val sampleBytes = ByteArray(payloadSizeBytes) { idx ->
+            ("NFCDataLink-Benchmark-Payload-Block-${idx % 97}-".toByteArray()[idx % 32])
+        }
+        val payload = TransferPayload.fromBytes(
+            bytes = sampleBytes,
+            format = DataFormat.BINARY,
+            applicationId = context.packageName,
+            fileName = "diagnostic_${payloadSizeBytes}B.bin"
+        )
+        val faultConfig = LinkFaultConfig(
+            corruptBytesPerFrame = corruptBytesPerFrame,
+            corruptEveryNthFrame = if (corruptBytesPerFrame > 0) 2 else 0,
+            unrecoverableBurstEveryNthFrame = burstEveryNthFrame,
+            disconnectAtFrameCounts = if (simulateDisconnects) setOf(3, 7) else emptySet(),
+            extendedApduSupported = !shortApduOnly,
+            maxTransceiveLength = if (shortApduOnly) 261 else 65_535
+        )
+        return dataLink.runSimulatedTransfer(
+            payload = payload,
+            expectation = ReceiveExpectation(),
+            faultConfig = faultConfig
+        )
+    }
+
+    fun syncActivityMode(activity: Activity) {
+        dataLink.syncActivityNfcMode(activity)
+    }
+
+    fun onActivityPaused(activity: Activity) {
+        dataLink.onActivityPaused(activity)
+    }
+
+    fun handleIntent(intent: Intent) {
+        dataLink.handleIntent(intent)
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
                     }
-
-                    handleTag(it)
                 }
-            }
+        } catch (_: Exception) {
+            null
         }
-
-        private fun handleTag(tag: Tag) {
-            currentTag = tag
-            val nfcA = NfcA.get(tag)
-            try {
-                nfcA.connect()
-                processMessages(nfcA)
-            } catch (e: Exception) {
-                e.printStackTrace()
-                Toast.makeText(activity, "Error communicating with NFC tag: ${e.message}", Toast.LENGTH_LONG).show()
-            } finally {
-                try {
-                    nfcA.close()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
-        }
-
-        private fun processMessages(nfcA: NfcA) {
-            while (messageList.isNotEmpty()) {
-                val message = messageList.get(0)
-                val chunks = chunkMessage(message.text)
-                for (chunk in chunks) {
-                    val response = nfcA.transceive(chunk)
-                    // Process response if needed
-                    Log.e(javaClass.simpleName, "Response: " + response)
-                }
-                messageList.remove(message)
-            }
-        }
-
-        private fun chunkMessage(message: String): List<ByteArray> {
-            val maxChunkSize = 256 // Maximum size for NFC-A. Maybe NfcF can provide more?
-            val chunks = mutableListOf<ByteArray>()
-            val bytes = message.toByteArray()
-            for (i in bytes.indices step maxChunkSize) {
-                val end = (i + maxChunkSize).coerceAtMost(bytes.size)
-                chunks.add(bytes.copyOfRange(i, end))
-            }
-            return chunks
-        }
-
-        fun sendMessage(content: String) {
-            messageList.add(Message(content, isSent = true))
-            currentTag?.let { tag ->
-                handleTag(tag) // Process messages with the tag
-            }
-        }
-
-        fun receiveMessage(content: String) {
-            messageList.add(Message(content, isSent = false))
-            currentTag?.let { tag ->
-                handleTag(tag) // Process messages with the tag
-            }
-        }
+    }
 }
-
-data class Message(val text: String, val isSent: Boolean)

@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">NFCDataLink</string>
-    <string name="aid_description">My NFC Service AID</string>
+    <string name="aid_description">NFCDataLink High-Speed ISO-DEP Data Transfer Service</string>
 </resources>

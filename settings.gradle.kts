@@ -14,5 +14,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "NFCDataLink"
+include(":nfc-datalink")
 include(":app")
- 
