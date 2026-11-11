@@ -91,6 +91,7 @@ data class SecurityConfig @JvmOverloads constructor(
  * @property fallbackShortChunkBytes Payload chunk size when limited to standard Short APDUs (<= 255 bytes total frame).
  * @property maxRetriesPerChunk Maximum ARQ retransmission attempts per chunk before pausing for reconnect.
  * @property isoDepTimeoutMs Transceive timeout in milliseconds configured on `IsoDep` connections.
+ * @property extendedApduSupported Whether Host Card Emulation advertises extended APDU support (default `false` to ensure 100% universal compatibility across all Android HCE chipsets via ISO 7816-4 chaining).
  */
 data class TransferConfig @JvmOverloads constructor(
     val aidHex: String = DEFAULT_AID_HEX,
@@ -101,7 +102,8 @@ data class TransferConfig @JvmOverloads constructor(
     val preferredExtendedChunkBytes: Int = 16_384,
     val fallbackShortChunkBytes: Int = 180,
     val maxRetriesPerChunk: Int = 6,
-    val isoDepTimeoutMs: Int = 5_000
+    val isoDepTimeoutMs: Int = 5_000,
+    val extendedApduSupported: Boolean = false
 ) {
     init {
         require(aidHex.length in 10..32 && aidHex.length % 2 == 0 && aidHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {

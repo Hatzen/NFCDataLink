@@ -1,8 +1,12 @@
 package de.hartz.software.nfcdatalink
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,10 +37,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -48,9 +53,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import de.hartz.software.nfcdatalink.core.SimulationReport
 import de.hartz.software.nfcdatalink.core.model.CompressionMode
 import de.hartz.software.nfcdatalink.core.model.DataFormat
@@ -63,6 +71,7 @@ import de.hartz.software.nfcdatalink.ui.theme.NFCDataLinkTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -121,11 +130,15 @@ fun NfcDataLinkScreen(
                         Text(
                             text = "NFCDataLink Pro",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "ISO-DEP + HCE • AES-256-GCM • Reed-Solomon FEC",
-                            style = MaterialTheme.typography.labelSmall
+                            text = "ISO-DEP + HCE • AES-256-GCM • Reed-Solomon",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -148,12 +161,21 @@ fun NfcDataLinkScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            TabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                edgePadding = 12.dp
+            ) {
                 tabs.forEachIndexed { index, title ->
                     Tab(
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
-                        text = { Text(title) }
+                        text = {
+                            Text(
+                                text = title,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     )
                 }
             }
@@ -162,6 +184,7 @@ fun NfcDataLinkScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
+                    .imePadding()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -184,16 +207,43 @@ fun NfcDataLinkScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransferStatusCard(
     state: TransferState,
     onCancel: () -> Unit
 ) {
+    val context = LocalContext.current
+    var pendingSaveFile by remember { mutableStateOf<File?>(null) }
+
+    val documentSaver = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri: Uri? ->
+        val fileToSave = pendingSaveFile
+        if (destUri != null && fileToSave != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(destUri)?.use { out ->
+                    fileToSave.inputStream().use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                Toast.makeText(context, "Saved file to storage successfully", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, "Failed to save file: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val containerColor = when (state) {
+        is TransferState.Completed -> MaterialTheme.colorScheme.primaryContainer
+        is TransferState.Failed, is TransferState.RejectedByFilter -> MaterialTheme.colorScheme.errorContainer
+        is TransferState.PausedWaitingReconnect -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer
-        )
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -262,7 +312,7 @@ fun TransferStatusCard(
                         text = "Paused — Waiting for Reconnect (${state.telemetry.progressPercent}%)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.tertiary
+                        color = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                     Text(
                         text = state.reason,
@@ -287,37 +337,101 @@ fun TransferStatusCard(
                         text = "Transfer Completed & Verified (${res.role})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
                         text = "Format: ${res.descriptor.format} (${res.descriptor.mimeType})\n" +
                             "Size: ${formatBytes(res.descriptor.totalBytes)} in ${res.durationMs} ms\n" +
+                            "File: ${res.descriptor.fileName ?: res.payloadFile.name}\n" +
                             "SHA-256: ${res.descriptor.sha256Hex.take(24)}…\n" +
                             "FEC In-Place Repairs: ${res.telemetry.fecRepairsCount} bytes • ARQ Retries: ${res.telemetry.crcRetransmissionsCount} • Reconnects: ${res.telemetry.reconnectCount}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace
                     )
+
                     if (res.descriptor.totalBytes <= 4096 &&
                         (res.descriptor.format == DataFormat.PLAIN_TEXT || res.descriptor.format == DataFormat.UTF8_JSON)
                     ) {
+                        val textContent = runCatching { res.asText() }.getOrDefault("")
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
-                                .padding(8.dp)
+                                .padding(10.dp)
                         ) {
                             Text(
-                                text = runCatching { res.asText() }.getOrDefault("(Saved to ${res.payloadFile.name})"),
+                                text = textContent,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { copyToClipboard(context, textContent) }
+                            ) {
+                                Text("Copy Text")
+                            }
+                            Button(
+                                onClick = {
+                                    pendingSaveFile = res.payloadFile
+                                    documentSaver.launch(res.descriptor.fileName ?: "nfc_text_${res.descriptor.sessionId.take(8)}.txt")
+                                }
+                            ) {
+                                Text("Save to Storage…")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    sharePayloadFile(context, res.payloadFile, res.descriptor.mimeType, res.descriptor.fileName)
+                                }
+                            ) {
+                                Text("Share…")
+                            }
+                        }
                     } else {
                         Text(
-                            text = "Saved to disk: ${res.payloadFile.absolutePath}",
+                            text = "Stored at: ${res.payloadFile.name}",
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    openPayloadFile(context, res.payloadFile, res.descriptor.mimeType)
+                                }
+                            ) {
+                                Text("Open File")
+                            }
+                            Button(
+                                onClick = {
+                                    pendingSaveFile = res.payloadFile
+                                    val safeName = res.descriptor.fileName ?: "nfc_transfer_${res.descriptor.sessionId.take(8)}.bin"
+                                    documentSaver.launch(safeName)
+                                }
+                            ) {
+                                Text("Save to Storage…")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    sharePayloadFile(context, res.payloadFile, res.descriptor.mimeType, res.descriptor.fileName)
+                                }
+                            ) {
+                                Text("Share…")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Ready for New Transfer")
                     }
                 }
                 is TransferState.RejectedByFilter -> {
@@ -325,18 +439,24 @@ fun TransferStatusCard(
                         text = "Rejected by Filter (${state.reason})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(text = state.message, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = onCancel) {
+                        Text("Dismiss")
+                    }
                 }
                 is TransferState.Failed -> {
                     Text(
                         text = "Transfer Failed (${state.error.errorCode})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(text = state.error.message, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = onCancel) {
+                        Text("Dismiss")
+                    }
                 }
             }
         }
@@ -423,14 +543,18 @@ fun SendTabContent(
             } else if (selectedFormat == DataFormat.FILE) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     OutlinedButton(onClick = { filePicker.launch("*/*") }) {
-                        Text("Pick File (Up to 1 GB+)")
+                        Text("Pick File (1 GB+)")
                     }
                     Text(
                         text = selectedFileUri?.lastPathSegment ?: "No file selected",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             } else {
@@ -616,7 +740,10 @@ fun ConfigTabContent(nfcWrapper: NFCWrapper) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("ECDH (P-256) + AES-256-GCM Encryption")
+                Text(
+                    text = "ECDH (P-256) + AES-256-GCM Encryption",
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(checked = encryptionEnabled, onCheckedChange = { encryptionEnabled = it })
             }
 
@@ -695,7 +822,10 @@ fun SimulatorTabContent(nfcWrapper: NFCWrapper) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Inject Byte Noise (Tests In-Place RS FEC Repair)")
+                Text(
+                    text = "Inject Byte Noise (Tests In-Place RS FEC Repair)",
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(checked = injectFecNoise, onCheckedChange = { injectFecNoise = it })
             }
 
@@ -704,7 +834,10 @@ fun SimulatorTabContent(nfcWrapper: NFCWrapper) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Inject Burst Wipeouts (Tests CRC-32C + ARQ)")
+                Text(
+                    text = "Inject Burst Wipeouts (Tests CRC-32C + ARQ)",
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(checked = injectArqBurst, onCheckedChange = { injectArqBurst = it })
             }
 
@@ -713,7 +846,10 @@ fun SimulatorTabContent(nfcWrapper: NFCWrapper) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Simulate Mid-Transfer Disconnect & Reconnect")
+                Text(
+                    text = "Simulate Mid-Transfer Disconnect & Reconnect",
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(checked = simulateDisconnects, onCheckedChange = { simulateDisconnects = it })
             }
 
@@ -722,7 +858,10 @@ fun SimulatorTabContent(nfcWrapper: NFCWrapper) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Force Legacy 255-Byte Short APDU Chaining")
+                Text(
+                    text = "Force Legacy 255-Byte Short APDU Chaining",
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
                 Switch(checked = shortApduMode, onCheckedChange = { shortApduMode = it })
             }
 
@@ -760,6 +899,55 @@ fun SimulatorTabContent(nfcWrapper: NFCWrapper) {
                 )
             }
         }
+    }
+}
+
+private fun openPayloadFile(context: Context, file: File, mimeType: String) {
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType.takeIf { it.isNotBlank() } ?: "*/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Open file with…")
+        context.startActivity(chooser)
+    } catch (e: Exception) {
+        Toast.makeText(context, "Cannot open file: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun sharePayloadFile(context: Context, file: File, mimeType: String, fileName: String?) {
+    try {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType.takeIf { it.isNotBlank() } ?: "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, fileName ?: file.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Share or save file…")
+        context.startActivity(chooser)
+    } catch (e: Exception) {
+        Toast.makeText(context, "Cannot share file: ${e.message}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun copyToClipboard(context: Context, text: String, label: String = "NFC Data") {
+    try {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText(label, text)
+        clipboard.setPrimaryClip(clip)
+        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "Failed to copy: ${e.message}", Toast.LENGTH_SHORT).show()
     }
 }
 

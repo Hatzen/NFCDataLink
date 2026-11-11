@@ -356,9 +356,49 @@ Run the full verification pipeline via Gradle wrapper:
 # Build Library AAR & App Release APK (with full R8 minification):
 .\gradlew.bat :nfc-datalink:assembleRelease :app:assembleRelease
 
+# Build Google Play Store Android App Bundle (.aab):
+.\gradlew.bat :app:bundleRelease
+
 # Run the complete automated verification skill:
 powershell -ExecutionPolicy Bypass -File .agents\skills\verify-workspace\scripts\verify.ps1
 ```
+
+---
+
+## 🚀 CI/CD & Google Play Store Deployment
+
+The repository includes a production-grade **GitHub Actions CI/CD pipeline** located in `.github/workflows/`:
+
+### 1. Continuous Integration (`ci.yml`)
+- **Trigger**: Every push or pull request to `main`, and manual dispatch.
+- **Jobs**:
+  - Runs the full unit & protocol simulation test suite (`./gradlew test`).
+  - Runs Android Lint analysis (`./gradlew lintDebug`).
+  - Builds all production artifacts: Library AAR, Debug APK, R8 Minified Release APK, and Google Play Store App Bundle (`app-release.aab`).
+  - Uploads test results, lint reports, and build binaries as downloadable GitHub Actions artifacts.
+
+### 2. Automated Release Pipeline (`release.yml`)
+- **Trigger**: Pushing a version tag (e.g. `git tag v2.0.0 && git push origin v2.0.0`) or manual trigger via the GitHub Actions **Run workflow** button.
+- **Features**:
+  - Automatically decodes and signs artifacts using production keystore secrets when configured.
+  - Automatically generates `SHA256SUMS.txt` integrity digests.
+  - Creates a GitHub Release with changelog notes and attaches the release assets:
+    - 📦 `app-release.aab` (Google Play Store App Bundle)
+    - 📱 `app-release.apk` (Signed Release APK for sideloading)
+    - 📚 `nfc-datalink-release.aar` (Reusable Library AAR)
+    - 🔒 `SHA256SUMS.txt` (Cryptographic verification checksums)
+
+### 3. Google Play Store Signing Secrets (Optional)
+To sign release builds with your custom production upload keystore in GitHub Actions, configure the following secrets in your GitHub repository (**Settings > Secrets and variables > Actions**):
+
+| Secret Name | Description |
+| :--- | :--- |
+| `KEYSTORE_BASE64` | Base64-encoded release `.jks` or `.keystore` file (`base64 -w 0 my-release-key.jks`) |
+| `KEYSTORE_PASSWORD` | Password of the release keystore |
+| `KEY_ALIAS` | Alias name of the signing key |
+| `KEY_PASSWORD` | Password of the signing key |
+
+> **Note**: If these secrets are not configured, the pipeline automatically falls back to debug signing so that CI builds, pull request checks, and developer forks always build and pass cleanly without setup friction.
 
 ---
 

@@ -53,7 +53,7 @@ class ExampleUnitTest {
             faultConfig = LinkFaultConfig(
                 corruptBytesPerFrame = 3,
                 corruptEveryNthFrame = 1,
-                disconnectAtFrameCounts = setOf(3)
+                disconnectAtFrameCounts = setOf(4)
             )
         )
 

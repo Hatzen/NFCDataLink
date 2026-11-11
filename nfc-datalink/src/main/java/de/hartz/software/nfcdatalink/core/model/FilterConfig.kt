@@ -74,11 +74,16 @@ data class ReceiveExpectation @JvmOverloads constructor(
      * Evaluates whether the incoming [descriptor] satisfies all configured filters and size expectations.
      */
     fun evaluate(descriptor: PayloadDescriptor, availableDiskBytes: Long = Long.MAX_VALUE): FilterDecision {
-        if (allowedFormats.isNotEmpty() && descriptor.format !in allowedFormats) {
-            return FilterDecision.Rejected(
-                RejectionReason.FORMAT_NOT_ALLOWED,
-                "Format ${descriptor.format} is not in allowed formats: $allowedFormats"
-            )
+        if (allowedFormats.isNotEmpty()) {
+            val formatMatches = descriptor.format in allowedFormats ||
+                (descriptor.format == DataFormat.STREAM && DataFormat.FILE in allowedFormats) ||
+                (descriptor.format == DataFormat.FILE && DataFormat.STREAM in allowedFormats)
+            if (!formatMatches) {
+                return FilterDecision.Rejected(
+                    RejectionReason.FORMAT_NOT_ALLOWED,
+                    "Format ${descriptor.format} is not in allowed formats: $allowedFormats"
+                )
+            }
         }
 
         if (allowedMimeTypes.isNotEmpty() && !matchesMimeTypes(descriptor.mimeType, allowedMimeTypes)) {

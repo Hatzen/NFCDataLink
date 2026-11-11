@@ -101,6 +101,7 @@ class NFCWrapper(
             return dataLink.prepareSendStream(
                 inputStream = stream,
                 fileName = displayName,
+                format = DataFormat.FILE,
                 mimeType = mimeType,
                 intentAction = intentAction?.takeIf { it.isNotBlank() }
             )
@@ -135,7 +136,7 @@ class NFCWrapper(
             corruptBytesPerFrame = corruptBytesPerFrame,
             corruptEveryNthFrame = if (corruptBytesPerFrame > 0) 2 else 0,
             unrecoverableBurstEveryNthFrame = burstEveryNthFrame,
-            disconnectAtFrameCounts = if (simulateDisconnects) setOf(3, 7) else emptySet(),
+            disconnectAtFrameCounts = if (simulateDisconnects) setOf(4, 9) else emptySet(),
             extendedApduSupported = !shortApduOnly,
             maxTransceiveLength = if (shortApduOnly) 261 else 65_535
         )

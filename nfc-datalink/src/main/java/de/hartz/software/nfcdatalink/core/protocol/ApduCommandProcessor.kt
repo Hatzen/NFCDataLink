@@ -52,8 +52,8 @@ class ApduCommandProcessor(
                 chainingBuffer.reset()
                 val banner = ProtocolSerializer.SelectAidBanner(
                     protocolVersion = ApduConstants.PROTOCOL_VERSION,
-                    extendedApduSupported = true,
-                    maxApduBytes = 65_535
+                    extendedApduSupported = config.extendedApduSupported,
+                    maxApduBytes = if (config.extendedApduSupported) 65_535 else 255
                 )
                 return ApduConstants.buildResponse(
                     ProtocolSerializer.encodeSelectBanner(banner),

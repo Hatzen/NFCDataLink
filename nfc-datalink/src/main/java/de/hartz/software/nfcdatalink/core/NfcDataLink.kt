@@ -1,14 +1,19 @@
 package de.hartz.software.nfcdatalink.core
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.nfc.NfcAdapter
 import android.nfc.Tag
+import android.nfc.cardemulation.CardEmulation
+import android.nfc.cardemulation.HostApduService
 import android.nfc.tech.IsoDep
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import de.hartz.software.nfcdatalink.core.model.DataFormat
 import de.hartz.software.nfcdatalink.core.model.ReceiveExpectation
 import de.hartz.software.nfcdatalink.core.model.TransferConfig
@@ -234,14 +239,15 @@ class NfcDataLink @JvmOverloads constructor(
     fun prepareSendStream(
         inputStream: InputStream,
         fileName: String? = null,
-        mimeType: String = DataFormat.STREAM.defaultMimeType,
+        format: DataFormat = DataFormat.FILE,
+        mimeType: String = format.defaultMimeType,
         intentAction: String? = null,
         customMetadata: Map<String, String> = emptyMap()
     ): TransferPayload {
         val payload = TransferPayload.fromStream(
             inputStream = inputStream,
             stagingDirectory = stagingDirectory,
-            format = DataFormat.STREAM,
+            format = format,
             mimeType = mimeType,
             fileName = fileName,
             applicationId = config.applicationId,
@@ -282,17 +288,28 @@ class NfcDataLink @JvmOverloads constructor(
 
     /**
      * Enables NFC Reader Mode on the given [activity] when in [TransferRole.SENDER] mode,
-     * or disables Reader Mode when in [TransferRole.RECEIVER] mode so Android routes incoming
-     * RF polling to [NfcDataLinkApduService] (Host Card Emulation).
+     * or configures Host Card Emulation foreground routing when in [TransferRole.RECEIVER] mode.
      */
     fun syncActivityNfcMode(activity: Activity) {
         val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
         if (!adapter.isEnabled) return
 
+        val cardEmulation = runCatching { CardEmulation.getInstance(adapter) }.getOrNull()
+        val serviceComponent = resolveApduServiceComponent(activity)
+
         if (activeRole == TransferRole.SENDER) {
+            // Unset preferred HCE service if previously active so this device does not respond to polling
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && cardEmulation != null) {
+                try {
+                    cardEmulation.unsetPreferredService(activity)
+                } catch (e: Exception) {
+                    Log.w("NfcDataLink", "Could not unset preferred HCE service: ${e.message}")
+                }
+            }
             val flags = NfcAdapter.FLAG_READER_NFC_A or
                 NfcAdapter.FLAG_READER_NFC_B or
-                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
+                NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
+                NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
             val extras = Bundle().apply {
                 putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 250)
             }
@@ -303,18 +320,67 @@ class NfcDataLink @JvmOverloads constructor(
                 extras
             )
         } else {
-            adapter.disableReaderMode(activity)
+            // Receiver role: disable reader mode so this device operates purely as an HCE card emulator
+            try {
+                adapter.disableReaderMode(activity)
+            } catch (e: Exception) {
+                Log.w("NfcDataLink", "Could not disable reader mode: ${e.message}")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && cardEmulation != null && serviceComponent != null) {
+                try {
+                    cardEmulation.registerAidsForService(
+                        serviceComponent,
+                        CardEmulation.CATEGORY_OTHER,
+                        listOf(config.aidHex, TransferConfig.SECONDARY_AID_HEX)
+                    )
+                } catch (e: Exception) {
+                    Log.w("NfcDataLink", "Could not register dynamic AIDs: ${e.message}")
+                }
+                try {
+                    val preferredSet = cardEmulation.setPreferredService(activity, serviceComponent)
+                    if (!preferredSet) {
+                        Log.w("NfcDataLink", "setPreferredService returned false for $serviceComponent")
+                    }
+                } catch (e: Exception) {
+                    Log.w("NfcDataLink", "Could not set preferred HCE service: ${e.message}")
+                }
+            }
         }
     }
 
     /**
-     * Disables NFC Reader Mode when the host [activity] pauses.
+     * Disables NFC Reader Mode and unsets preferred HCE service when the host [activity] pauses.
      */
     fun onActivityPaused(activity: Activity) {
         val adapter = NfcAdapter.getDefaultAdapter(activity) ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            try {
+                val cardEmulation = CardEmulation.getInstance(adapter)
+                cardEmulation.unsetPreferredService(activity)
+            } catch (_: Exception) {
+            }
+        }
         try {
             adapter.disableReaderMode(activity)
         } catch (_: Exception) {
+        }
+    }
+
+    private fun resolveApduServiceComponent(context: Context): ComponentName? {
+        return try {
+            val pm = context.packageManager
+            val intent = Intent(HostApduService.SERVICE_INTERFACE).setPackage(context.packageName)
+            val resolveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentServices(intent, 0)
+            }
+            val service = resolveInfo.firstOrNull()?.serviceInfo ?: return null
+            ComponentName(service.packageName, service.name)
+        } catch (e: Exception) {
+            Log.w("NfcDataLink", "Could not resolve HostApduService component: ${e.message}")
+            null
         }
     }
 

@@ -46,6 +46,7 @@ class NfcSenderProtocolEngine(
     )
 
     private var activeSession: SenderSessionContext? = null
+    private var handshakeReconnectCount: Int = 0
     private val secureRandom = SecureRandom()
 
     /**
@@ -54,6 +55,7 @@ class NfcSenderProtocolEngine(
     @Synchronized
     fun resetSession() {
         activeSession = null
+        handshakeReconnectCount = 0
         onStateChanged(TransferState.Idle)
     }
 
@@ -66,6 +68,7 @@ class NfcSenderProtocolEngine(
         val current = activeSession
         if (current == null || current.payload.descriptor.sessionId != payload.descriptor.sessionId) {
             activeSession = null
+            handshakeReconnectCount = 0
             onStateChanged(
                 TransferState.WaitingForPeer(
                     role = TransferRole.SENDER,
@@ -89,10 +92,19 @@ class NfcSenderProtocolEngine(
         transceiver: ApduTransceiver
     ): TransferState {
         return try {
-            // 1. Select AID
-            val selectApdu = ApduConstants.buildSelectAidApdu(config.aidHex)
-            val selectResp = transceiver.transceive(selectApdu)
-            val selectSw = ApduConstants.extractStatusWord(selectResp)
+            // 1. Select AID (primary, fallback to secondary if needed)
+            var selectApdu = ApduConstants.buildSelectAidApdu(config.aidHex)
+            var selectResp = transceiver.transceive(selectApdu)
+            var selectSw = ApduConstants.extractStatusWord(selectResp)
+            if (selectSw != ApduConstants.SW_OK && config.aidHex != de.hartz.software.nfcdatalink.core.model.TransferConfig.SECONDARY_AID_HEX) {
+                val secondaryApdu = ApduConstants.buildSelectAidApdu(de.hartz.software.nfcdatalink.core.model.TransferConfig.SECONDARY_AID_HEX)
+                val secondaryResp = transceiver.transceive(secondaryApdu)
+                val secondarySw = ApduConstants.extractStatusWord(secondaryResp)
+                if (secondarySw == ApduConstants.SW_OK) {
+                    selectResp = secondaryResp
+                    selectSw = secondarySw
+                }
+            }
             if (selectSw != ApduConstants.SW_OK) {
                 return failUnrecoverable(
                     NfcTransferException.ErrorCode.HANDSHAKE_FAILED,
@@ -217,7 +229,7 @@ class NfcSenderProtocolEngine(
                 transceiver = transceiver,
                 ins = ApduConstants.INS_COMPLETE_VERIFY,
                 payload = ByteArray(0),
-                useExtendedApdu = canUseExtendedApdu
+                useExtendedApdu = false
             )
             val completeSw = ApduConstants.extractStatusWord(completeResp)
             if (completeSw != ApduConstants.SW_OK) {
@@ -268,6 +280,7 @@ class NfcSenderProtocolEngine(
             // Link interrupted (e.g. TagLostException when phones drift apart)
             val session = activeSession
             if (session != null) {
+                session.reconnectCount++
                 val paused = TransferState.PausedWaitingReconnect(
                     telemetry = buildTelemetry(session),
                     reason = ioe.message ?: "NFC connection interrupted; bring devices together to resume"
@@ -275,12 +288,30 @@ class NfcSenderProtocolEngine(
                 onStateChanged(paused)
                 paused
             } else {
-                val waiting = TransferState.WaitingForPeer(
-                    role = TransferRole.SENDER,
-                    descriptor = payload.descriptor
+                handshakeReconnectCount++
+                val paused = TransferState.PausedWaitingReconnect(
+                    telemetry = TransferTelemetry(
+                        sessionId = payload.descriptor.sessionId,
+                        role = TransferRole.SENDER,
+                        descriptor = payload.descriptor,
+                        bytesTransferred = 0L,
+                        totalBytes = payload.descriptor.totalBytes,
+                        chunksCompleted = 0,
+                        totalChunks = 1,
+                        negotiatedChunkBytes = config.fallbackShortChunkBytes,
+                        extendedApduActive = false,
+                        throughputBytesPerSec = 0L,
+                        estimatedRemainingMs = 0L,
+                        compressionRatio = 1.0f,
+                        fecRepairsCount = 0,
+                        crcRetransmissionsCount = 0,
+                        reconnectCount = handshakeReconnectCount,
+                        encrypted = config.securityConfig.encryptionEnabled
+                    ),
+                    reason = "Handshake interrupted (${ioe.message ?: "Tag lost"}); hold devices still to reconnect"
                 )
-                onStateChanged(waiting)
-                waiting
+                onStateChanged(paused)
+                paused
             }
         }
     }
@@ -323,7 +354,7 @@ class NfcSenderProtocolEngine(
             transceiver = transceiver,
             ins = ApduConstants.INS_HANDSHAKE_INIT,
             payload = ProtocolSerializer.encodeHandshakeInit(initFrame),
-            useExtendedApdu = canUseExtendedApdu
+            useExtendedApdu = false
         )
         val sw = ApduConstants.extractStatusWord(resp)
         val respBody = ApduConstants.extractResponseBody(resp)
@@ -391,7 +422,8 @@ class NfcSenderProtocolEngine(
             totalChunks = accept.totalChunks,
             extendedApduActive = canUseExtendedApdu,
             cryptoEngine = cryptoEngine,
-            startedAtMs = System.currentTimeMillis()
+            startedAtMs = System.currentTimeMillis(),
+            reconnectCount = handshakeReconnectCount
         )
         onStateChanged(TransferState.Transferring(buildTelemetry(session)))
         return session
@@ -424,7 +456,7 @@ class NfcSenderProtocolEngine(
             transceiver = transceiver,
             ins = ApduConstants.INS_RESUME_SESSION,
             payload = ProtocolSerializer.encodeResumeRequest(reqFrame),
-            useExtendedApdu = canUseExtendedApdu
+            useExtendedApdu = false
         )
         val sw = ApduConstants.extractStatusWord(resp)
         if (sw != ApduConstants.SW_OK) {
@@ -491,7 +523,7 @@ class NfcSenderProtocolEngine(
             )
             lastResponse = transceiver.transceive(apdu)
             val sw = ApduConstants.extractStatusWord(lastResponse)
-            if (!isFinal && sw != ApduConstants.SW_CHAIN_CONTINUE) {
+            if (!isFinal && sw != ApduConstants.SW_CHAIN_CONTINUE && sw != ApduConstants.SW_OK) {
                 return lastResponse
             }
             offset = end

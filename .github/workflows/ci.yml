@@ -1,0 +1,76 @@
+name: CI - Build, Test & Verify
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-build:
+    name: Test, Lint & Build Artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Run Unit & Protocol Simulation Tests
+        run: ./gradlew test --stacktrace
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Build Library AAR & App APKs / AAB
+        run: ./gradlew :nfc-datalink:assembleRelease :app:assembleDebug :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Stage CI Artifacts
+        run: |
+          mkdir -p staging/
+          cp app/build/outputs/apk/debug/app-debug.apk staging/app-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk staging/app-release.apk
+          cp app/build/outputs/bundle/release/app-release.aab staging/app-release.aab
+          cp nfc-datalink/build/outputs/aar/nfc-datalink-release.aar staging/nfc-datalink-release.aar
+          cd staging && sha256sum * > SHA256SUMS.txt && cd ..
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            **/build/reports/tests/
+            **/build/test-results/
+
+      - name: Upload Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-reports
+          path: |
+            **/build/reports/lint-results*.html
+            **/build/reports/lint-results*.xml
+
+      - name: Upload Build Artifacts (APKs, AAB & AAR)
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts
+          path: staging/

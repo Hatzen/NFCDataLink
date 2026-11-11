@@ -1,0 +1,113 @@
+name: Release - Google Play AAB, APK & AAR
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release Tag (e.g. v2.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Configure Release Signing Keystore
+        id: setup-keystore
+        run: |
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "Decoding release keystore from secrets..."
+            KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
+            echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> $GITHUB_ENV
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> $GITHUB_ENV
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> $GITHUB_ENV
+            echo "keystore_configured=true" >> $GITHUB_OUTPUT
+          else
+            echo "No KEYSTORE_BASE64 secret provided; using debug signing fallback."
+            echo "keystore_configured=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run Full Test Suite & Lint
+        run: ./gradlew test lintDebug --stacktrace
+
+      - name: Build Play Store AAB, Release APK & Library AAR
+        run: ./gradlew :nfc-datalink:assembleRelease :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Stage Release Artifacts
+        id: stage-artifacts
+        run: |
+          mkdir -p release-assets/
+          cp app/build/outputs/bundle/release/app-release.aab release-assets/app-release.aab
+          cp app/build/outputs/apk/release/app-release.apk release-assets/app-release.apk
+          cp nfc-datalink/build/outputs/aar/nfc-datalink-release.aar release-assets/nfc-datalink-release.aar
+
+          cd release-assets
+          sha256sum app-release.aab app-release.apk nfc-datalink-release.aar > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+
+      - name: Determine Release Tag
+        id: release-tag
+        run: |
+          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v2.0.0-$(date +'%Y%m%d%H%M%S')"
+          fi
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+
+      - name: Upload Release Artifacts as Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-binaries-${{ steps.release-tag.outputs.tag }}
+          path: release-assets/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release-tag.outputs.tag }}
+          name: "NFCDataLink ${{ steps.release-tag.outputs.tag }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            release-assets/app-release.aab
+            release-assets/app-release.apk
+            release-assets/nfc-datalink-release.aar
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
