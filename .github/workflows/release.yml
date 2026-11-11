@@ -57,7 +57,21 @@ jobs:
             echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> $GITHUB_ENV
             echo "keystore_configured=true" >> $GITHUB_OUTPUT
           else
-            echo "No KEYSTORE_BASE64 secret provided; using debug signing fallback."
+            echo "No KEYSTORE_BASE64 secret provided; generating CI release keystore..."
+            KEYSTORE_PATH="${RUNNER_TEMP}/ci-release.keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -alias "nfcdatalink" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "android" \
+              -keypass "android" \
+              -dname "CN=NFCDataLink, OU=CI, O=HartzSoftware, L=Berlin, ST=Berlin, C=DE"
+            echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> $GITHUB_ENV
+            echo "KEYSTORE_PASSWORD=android" >> $GITHUB_ENV
+            echo "KEY_ALIAS=nfcdatalink" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=android" >> $GITHUB_ENV
             echo "keystore_configured=false" >> $GITHUB_OUTPUT
           fi
 

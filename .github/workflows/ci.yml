@@ -31,6 +31,24 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x gradlew
 
+      - name: Configure Signing Keystore
+        id: setup-keystore
+        run: |
+          KEYSTORE_PATH="${RUNNER_TEMP}/ci-signing.keystore"
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -alias "nfcdatalink" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "android" \
+            -keypass "android" \
+            -dname "CN=NFCDataLink, OU=CI, O=HartzSoftware, L=Berlin, ST=Berlin, C=DE"
+          echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> $GITHUB_ENV
+          echo "KEYSTORE_PASSWORD=android" >> $GITHUB_ENV
+          echo "KEY_ALIAS=nfcdatalink" >> $GITHUB_ENV
+          echo "KEY_PASSWORD=android" >> $GITHUB_ENV
+
       - name: Run Unit & Protocol Simulation Tests
         run: ./gradlew test --stacktrace
 

@@ -3,6 +3,30 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+fun getOrCreateSigningKeystore(buildDir: File): File {
+    val fallbackFile = File(buildDir, "intermediates/signing/release-fallback.keystore")
+    if (fallbackFile.exists()) return fallbackFile
+    fallbackFile.parentFile?.mkdirs()
+    try {
+        val pb = ProcessBuilder(
+            "keytool", "-genkeypair",
+            "-keystore", fallbackFile.absolutePath,
+            "-alias", "androiddebugkey",
+            "-keyalg", "RSA",
+            "-keysize", "2048",
+            "-validity", "10000",
+            "-storepass", "android",
+            "-keypass", "android",
+            "-dname", "CN=Android Debug,O=Android,C=US"
+        )
+        pb.redirectErrorStream(true)
+        val proc = pb.start()
+        proc.waitFor()
+    } catch (_: Exception) {
+    }
+    return fallbackFile
+}
+
 android {
     namespace = "de.hartz.software.nfcdatalink"
     compileSdk = 34
@@ -23,18 +47,28 @@ android {
     signingConfigs {
         create("release") {
             val keystorePath = System.getenv("KEYSTORE_FILE") ?: System.getenv("KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
-                storeFile = file(keystorePath)
+            val customKeystore = keystorePath?.let { file(it) }
+            if (customKeystore != null && customKeystore.exists()) {
+                storeFile = customKeystore
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
                 keyAlias = System.getenv("KEY_ALIAS") ?: ""
                 keyPassword = System.getenv("KEY_PASSWORD") ?: ""
             } else {
-                // Fallback to debug signing when release keystore is not provided (e.g. CI PRs or local dev)
+                // Check if system debug.keystore exists; otherwise generate fallback
                 val debugConfig = getByName("debug")
-                storeFile = debugConfig.storeFile
-                storePassword = debugConfig.storePassword
-                keyAlias = debugConfig.keyAlias
-                keyPassword = debugConfig.keyPassword
+                val debugFile = debugConfig.storeFile
+                if (debugFile != null && debugFile.exists()) {
+                    storeFile = debugFile
+                    storePassword = debugConfig.storePassword
+                    keyAlias = debugConfig.keyAlias
+                    keyPassword = debugConfig.keyPassword
+                } else {
+                    val fallbackFile = getOrCreateSigningKeystore(project.buildDir)
+                    storeFile = fallbackFile
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
             }
         }
     }
