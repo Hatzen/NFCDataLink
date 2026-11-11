@@ -1,7 +1,9 @@
-name: Release - Google Play AAB, APK & AAR
+name: CI/CD - Build, Test & Create GitHub Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -9,7 +11,7 @@ on:
       tag_name:
         description: 'Release Tag (e.g. v2.0.0)'
         required: false
-        default: ''
+        default: 'v2.0.0'
 
 permissions:
   contents: write
@@ -86,7 +88,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            TAG="v2.0.0-$(date +'%Y%m%d%H%M%S')"
+            TAG="v2.0.0"
           fi
           echo "tag=$TAG" >> $GITHUB_OUTPUT
 
@@ -104,6 +106,7 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: true
+          make_latest: true
           files: |
             release-assets/app-release.aab
             release-assets/app-release.apk
